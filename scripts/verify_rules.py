@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify active proxy client rule precedence and run end-to-end exit/STUN checks."""
+"""Verify active proxy client rule precedence, STUN/no-resolve guards, DNS policy binding, and live exit."""
 
 import argparse
 import os
@@ -27,12 +27,15 @@ PRESET_VERIFY = {
             "clau.de",
             "claude.ai",
             "claude.com",
+            "claude.dev",
             "claudemcpclient.com",
             "claudemcpcontent.com",
             "claudeusercontent.com",
             "servd-anthropic-website.b-cdn.net",
             "sentry.io",
             "statsigapi.net",
+            "net.coffee",
+            "challenges.cloudflare.com",
             "cdn.anthropic.com",
             "mcp.anthropic.com",
             "console.anthropic.com",
@@ -41,15 +44,42 @@ PRESET_VERIFY = {
             "anthropic-com.ghost.io",
             "anthropic.com.cdn.cloudflare.net",
         ],
-        "udp_rules": [
+        "dns_policy_keys": [
+            "+.claude.ai",
+            "+.claude.com",
+            "+.claude.dev",
+            "+.clau.de",
+            "+.anthropic.com",
+            "+.claudeusercontent.com",
+            "+.claudemcpclient.com",
+            "+.claudemcpcontent.com",
+            "+.sentry.io",
+            "+.statsigapi.net",
+            "+.net.coffee",
+            "challenges.cloudflare.com",
+            "servd-anthropic-website.b-cdn.net",
+            "anthropic.auth0.com",
+            "anthropic-com.ghost.io",
+            "anthropic.com.cdn.cloudflare.net",
+        ],
+        "guard_rules": [
             "DOMAIN-KEYWORD,stun,REJECT",
+            "DST-PORT,3478,REJECT",
+            "DST-PORT,5349,REJECT",
+            "DST-PORT,19302-19309,REJECT",
             "AND,((NETWORK,UDP),(PROCESS-NAME,Claude)),REJECT",
         ],
     },
     "openai": {
         "group": "🔒 OpenAI 静态出口",
         "domains": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"],
-        "udp_rules": ["DOMAIN-KEYWORD,stun,REJECT"],
+        "dns_policy_keys": ["+.openai.com", "+.chatgpt.com", "+.oaistatic.com", "+.oaiusercontent.com"],
+        "guard_rules": [
+            "DOMAIN-KEYWORD,stun,REJECT",
+            "DST-PORT,3478,REJECT",
+            "DST-PORT,5349,REJECT",
+            "DST-PORT,19302-19309,REJECT",
+        ],
     },
 }
 
@@ -95,8 +125,57 @@ def match_tcp_domain(domain, rules):
     return None, None, None
 
 
+def check_dns_hardening(config_text, group, expected_keys):
+    m_dns = re.search(r"^dns:\s*\n((?:  .*\n?)*)", config_text, re.M)
+    if not m_dns:
+        return False, ["[FAIL] No dns: block found in active config"]
+    dns_block = m_dns.group(1)
+    msgs = []
+    ok_all = True
+
+    for label, cond in [
+        ("config ipv6: false", re.search(r"^ipv6:\s*false\b", config_text, re.M) is not None),
+        ("dns.ipv6: false", re.search(r"^\s+ipv6:\s*false\b", dns_block, re.M) is not None),
+        ("dns.respect-rules: true", re.search(r"^\s+respect-rules:\s*true\b", dns_block, re.M) is not None),
+        ("dns.fallback empty", re.search(r"^\s+fallback:\s*(\[\]|null)\s*$", dns_block, re.M) is not None),
+        ("dns.direct-nameserver empty", re.search(r"^\s+direct-nameserver:\s*(\[\]|null)\s*$", dns_block, re.M) is not None),
+    ]:
+        if not cond:
+            ok_all = False
+        msgs.append(f"  [{'OK' if cond else 'WARN'}] {label}")
+
+    # Extract nameserver-policy block
+    m_pol = re.search(r"^  nameserver-policy:\s*\n((?:    .*\n?)*)", dns_block, re.M)
+    pol_text = m_pol.group(1) if m_pol else ""
+    missing_keys = []
+    for key in expected_keys:
+        # Match YAML key (quoted or unquoted) followed by target #group DoH binding
+        escaped = re.escape(key)
+        pat = rf'^\s+"?{escaped}"?:\s*[\s\S]*?#{re.escape(group)}'
+        # Check line-local or next few lines
+        m_key = re.search(rf'^\s+"?{escaped}"?:(.*)$', pol_text, re.M)
+        bound = False
+        if m_key:
+            tail = pol_text[m_key.start() : m_key.start() + 300]
+            # Stop before next 4-space key
+            next_key = re.search(r"\n    [^\s-]", tail[4:])
+            snippet = tail[: next_key.start() + 4] if next_key else tail
+            bound = f"#{group}" in snippet
+        if not bound:
+            missing_keys.append(key)
+
+    if missing_keys:
+        ok_all = False
+        msgs.append(f"  [FAIL] {len(missing_keys)}/{len(expected_keys)} target domains missing #{group} DoH binding: {', '.join(missing_keys[:5])}")
+        msgs.append("         Hint: Make sure FlClash GUI '工具/设置 -> DNS -> 覆写 DNS' is turned OFF so script DNS takes effect.")
+    else:
+        msgs.append(f"  [OK] All {len(expected_keys)}/{len(expected_keys)} target domains bound to #{group} DoH in dns.nameserver-policy")
+
+    return ok_all, msgs
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Verify proxy client rule precedence and live static exit")
+    parser = argparse.ArgumentParser(description="Verify proxy client rule precedence, DNS hardening, and live static exit")
     parser.add_argument("--client", choices=["auto", "flclash", "clash-verge", "mihomo-party"], default="auto")
     parser.add_argument("--config", type=pathlib.Path, help="Explicit path to merged config.yaml")
     parser.add_argument("--preset", choices=sorted(PRESET_VERIFY.keys()), default="claude")
@@ -126,15 +205,28 @@ def main():
             failed = True
         print(f"  [{'OK' if ok else 'FAIL'}] {d:35s} -> #{idx or '-'} {rule or 'NO_MATCH'}")
 
-    print("\n=== 2. UDP / STUN BLOCK RULES ===")
-    for ur in spec["udp_rules"]:
-        present = ur in rules
+    print("\n=== 2. STUN / UDP / NO-RESOLVE GUARDS ===")
+    for gr in spec["guard_rules"]:
+        present = gr in rules
         if not present:
             failed = True
-        print(f"  [{'OK' if present else 'MISSING'}] {ur}")
+        print(f"  [{'OK' if present else 'MISSING'}] {gr}")
+    bare_geoip = [r for r in rules if re.match(r"^\s*GEOIP\s*,\s*CN\s*,\s*DIRECT\s*$", r, re.I)]
+    if bare_geoip:
+        failed = True
+        print(f"  [FAIL] Found {len(bare_geoip)} bare GEOIP,CN,DIRECT rule(s) without no-resolve")
+    else:
+        print("  [OK] Zero bare GEOIP,CN,DIRECT rules (no-resolve enforced)")
+
+    print("\n=== 3. SCRIPT-MANAGED DNS & SAME-EXIT DOH CHECK ===")
+    dns_ok, dns_msgs = check_dns_hardening(text, group, spec["dns_policy_keys"])
+    for m in dns_msgs:
+        print(m)
+    if not dns_ok:
+        failed = True
 
     if not args.skip_live:
-        print("\n=== 3. LIVE EXIT & STUN VERIFICATION ===")
+        print("\n=== 4. LIVE EXIT & STUN VERIFICATION ===")
         res = subprocess.run(
             ["curl", "-sS", "--max-time", "8", "-4", "https://ip.net.coffee/cdn-cgi/trace"],
             capture_output=True, text=True,

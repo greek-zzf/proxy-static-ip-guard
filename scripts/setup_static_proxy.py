@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate, validate, and auto-load chained static ISP configs across proxy clients."""
+"""Generate, validate, and auto-load hardened chained static ISP configs across proxy clients."""
 
 import argparse
 import json
@@ -184,7 +184,9 @@ function main(config) {{
   const rejectUdp = (kind, val) => "AND,((NETWORK,UDP),(" + kind + "," + val + ")),REJECT";
   const rules = [
     "DOMAIN-KEYWORD,stun,REJECT",
-    "AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT",
+    "DST-PORT,3478,REJECT",
+    "DST-PORT,5349,REJECT",
+    "DST-PORT,19302-19309,REJECT",
   ]
     .concat(targetDomains.map((d) => rejectUdp("DOMAIN-SUFFIX", d)))
     .concat(targetExact.map((d) => rejectUdp("DOMAIN", d)))
@@ -193,8 +195,54 @@ function main(config) {{
     .concat(targetDomains.map((d) => "DOMAIN-SUFFIX," + d + "," + staticGroup))
     .concat(targetExact.map((d) => "DOMAIN," + d + "," + staticGroup));
 
-  const originalRules = list(config.rules).filter((r) => typeof r === "string");
+  const originalRules = list(config.rules)
+    .filter((r) => typeof r === "string")
+    .map((r) => (/^\\s*GEOIP\\s*,\\s*CN\\s*,\\s*DIRECT\\s*$/i.test(r) ? "GEOIP,CN,DIRECT,no-resolve" : r));
   config.rules = [...new Set(rules.concat(originalRules))];
+
+  // Unified anti-leak DNS (disable FlClash GUI "Override DNS" so this takes effect)
+  const staticDoh = [
+    "https://1.1.1.1/dns-query#" + staticGroup,
+    "https://8.8.8.8/dns-query#" + staticGroup,
+  ];
+  const policy = {{
+    "geosite:cn": "https://doh.pub/dns-query",
+  }};
+  targetDomains.forEach((d) => {{
+    policy["+." + d] = staticDoh;
+  }});
+  targetExact.forEach((d) => {{
+    policy[d] = staticDoh;
+  }});
+
+  config.ipv6 = false;
+  config.dns = {{
+    enable: true,
+    ipv6: false,
+    "prefer-h3": false,
+    "respect-rules": true,
+    "enhanced-mode": "fake-ip",
+    "fake-ip-range": "198.18.0.1/16",
+    "fake-ip-filter": [
+      "*.lan",
+      "*.local",
+      "*.home.arpa",
+      "localhost",
+      "localhost.ptlogin2.qq.com",
+    ],
+    "default-nameserver": ["223.5.5.5", "119.29.29.29"],
+    "proxy-server-nameserver": [
+      "https://doh.pub/dns-query",
+      "https://dns.alidns.com/dns-query",
+    ],
+    nameserver: [
+      "https://dns.google/dns-query",
+      "https://cloudflare-dns.com/dns-query",
+    ],
+    "nameserver-policy": policy,
+    "direct-nameserver": [],
+    fallback: [],
+  }};
 
   return config;
 }}
@@ -206,14 +254,16 @@ def render_surge_module(proxy_type, server, port, user, password, node_remark, f
     creds = f", {user}, {password}" if (user or password) else ""
     lines = [
         f"#!name={node_remark} Chained Static ISP",
-        "#!desc=Route selected service traffic via front proxy -> static residential ISP",
+        "#!desc=Route selected service traffic via front proxy -> static residential ISP with STUN/UDP guards",
         "",
         "[Proxy]",
         f"{node_remark} = {surge_type}, {server}, {port}{creds}, underlying-proxy={front}, udp-relay=false",
         "",
         "[Rule]",
         "DOMAIN-KEYWORD,stun,REJECT",
-        "AND,((PROTOCOL,UDP),(DEST-PORT,3478)),REJECT",
+        "DEST-PORT,3478,REJECT",
+        "DEST-PORT,5349,REJECT",
+        "DEST-PORT,19302-19309,REJECT",
     ]
     for p in processes:
         lines.append(f"AND,((PROTOCOL,UDP),(PROCESS-NAME,{p})),REJECT")
@@ -230,7 +280,8 @@ def render_surge_module(proxy_type, server, port, user, password, node_remark, f
 def render_stash_override(proxy_type, server, port, user, password, group_name, fronts, domains, exact):
     lines = [
         f"name: {group_name}",
-        "desc: Chained static residential ISP override",
+        "desc: Hardened chained static residential ISP override",
+        "ipv6: false",
         "proxies:",
     ]
     chain_names = []
@@ -257,9 +308,35 @@ def render_stash_override(proxy_type, server, port, user, password, group_name, 
     for cname in chain_names:
         lines.append(f'      - "{cname}"')
     lines.extend([
+        "dns:",
+        "  enable: true",
+        "  ipv6: false",
+        "  respect-rules: true",
+        "  enhanced-mode: fake-ip",
+        "  default-nameserver:",
+        "    - 223.5.5.5",
+        "    - 119.29.29.29",
+        "  proxy-server-nameserver:",
+        "    - https://doh.pub/dns-query",
+        "    - https://dns.alidns.com/dns-query",
+        "  nameserver:",
+        "    - https://dns.google/dns-query",
+        "    - https://cloudflare-dns.com/dns-query",
+        "  nameserver-policy:",
+        '    "geosite:cn": "https://doh.pub/dns-query"',
+    ])
+    for d in domains:
+        lines.append(f'    "+.{d}": ["https://1.1.1.1/dns-query#{group_name}", "https://8.8.8.8/dns-query#{group_name}"]')
+    for d in exact:
+        lines.append(f'    "{d}": ["https://1.1.1.1/dns-query#{group_name}", "https://8.8.8.8/dns-query#{group_name}"]')
+    lines.extend([
+        "  direct-nameserver: []",
+        "  fallback: []",
         "rules:",
         "  - DOMAIN-KEYWORD,stun,REJECT",
-        "  - AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT",
+        "  - DST-PORT,3478,REJECT",
+        "  - DST-PORT,5349,REJECT",
+        "  - DST-PORT,19302-19309,REJECT",
     ])
     for d in domains:
         lines.append(f"  - AND,((NETWORK,UDP),(DOMAIN-SUFFIX,{d})),REJECT")
@@ -283,6 +360,10 @@ def render_shadowrocket_guide(proxy_type, server, port, user, password, node_rem
         "Proxy Chain (代理通过): Select a stable airport node in Shadowrocket",
         "",
         "=== Prepend Under [Rule] in Shadowrocket Active .conf ===",
+        "DOMAIN-KEYWORD,stun,REJECT",
+        "DEST-PORT,3478,REJECT",
+        "DEST-PORT,5349,REJECT",
+        "DEST-PORT,19302-19309,REJECT",
     ]
     for d in domains:
         lines.append(f"DOMAIN-SUFFIX,{d},{node_remark}")
@@ -353,12 +434,13 @@ def install_flclash(js_code, label, reload_app=False):
         msg = f"Installed & bound FlClash script '{label}' -> {script_path}"
         if bak:
             msg += f" (backup: {bak.name})"
+        msg += "\nIMPORTANT: Turn OFF FlClash GUI '工具/设置 -> DNS -> 覆写 DNS' so script-managed DNS takes effect."
         return msg
 
     if reload_app:
         msg, restarted = quit_and_reopen_mac_app("FlClash", do_install)
-        return msg + (" | FlClash restarted to apply." if restarted else " | Open FlClash to apply.")
-    return do_install() + " | Restart/reload FlClash to apply."
+        return msg + ("\nFlClash restarted to apply." if restarted else "\nOpen FlClash to apply.")
+    return do_install() + "\nRestart/reload FlClash to apply."
 
 
 def install_clash_verge(js_code, reload_app=False):
@@ -394,7 +476,7 @@ def install_mihomo_party(js_code, label):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Generate and auto-load chained static ISP configs for proxy clients")
+    parser = argparse.ArgumentParser(description="Generate and auto-load hardened chained static ISP configs")
     parser.add_argument(
         "--client",
         choices=["auto", "flclash", "clash-verge", "mihomo-party", "surge", "stash", "shadowrocket"],

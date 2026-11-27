@@ -108,20 +108,27 @@ def inspect_clash_config(config_path):
         dns_block = m_dns.group(1)
         if "respect-rules: false" in dns_block:
             findings.append("WARN: dns.respect-rules is false")
-        m_ns = re.search(r"nameserver:\s*\n((?:    - .*\n?)*)", dns_block)
+        m_ns = re.search(r"^  nameserver:\s*\n((?:    - .*\n?)*)", dns_block, re.M)
         if m_ns:
             ns_lines = re.findall(r'    - "?([^"\n]+)"?', m_ns.group(1))
             if ns_lines and all(any(k in ns.lower() for k in ("223.5.5.5", "119.29.29.29", "alidns", "dns.pub", "doh.pub", "114.114")) for ns in ns_lines):
                 findings.append(f"LEAK_CAUSE: dns.nameserver contains only CN DNS ({', '.join(ns_lines)})")
-        if "fallback: null" in dns_block:
-            findings.append("WARN: dns.fallback is null")
+        m_fb = re.search(r"^\s+fallback:\s*\n((?:    - .*\n?)*)", dns_block, re.M)
+        if m_fb:
+            findings.append("INFO: dns.fallback is non-empty (hardened setups prefer fallback: [] with explicit nameserver-policy)")
         if re.search(r"stun\.\*", dns_block):
             findings.append("WARN: dns.fake-ip-filter excludes stun.* domains")
+        if "#" not in dns_block and "静态出口" in text:
+            findings.append("WARN: static proxy group exists but dns.nameserver-policy has no #<group> DoH bindings (check if FlClash GUI '覆写 DNS' is still ON)")
 
     if re.search(r'^\s*-\s*"?GEOIP,CN,DIRECT"?\s*$', text, re.M):
         findings.append("WARN: rules contain GEOIP,CN,DIRECT without no-resolve (triggers real DNS lookup)")
 
-    return findings or ["OK: No obvious DNS/STUN misconfigurations detected in config"]
+    missing_stun_ports = [p for p in ("DST-PORT,3478,REJECT", "DST-PORT,5349,REJECT", "DST-PORT,19302-19309,REJECT") if p not in text]
+    if missing_stun_ports:
+        findings.append(f"INFO: missing full STUN port reject rules: {', '.join(missing_stun_ports)}")
+
+    return findings or ["OK: No DNS/STUN/GEOIP misconfigurations detected in config"]
 
 
 def main():

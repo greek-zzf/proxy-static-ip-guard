@@ -10,7 +10,7 @@ description: >-
 
 # Proxy Static IP & Leak Guard
 
-Two core workflows: **Leak Audit** (DNS + WebRTC/STUN + split routing) and **Static ISP Auto-Setup** (probe protocol -> generate client-specific script/module -> auto-load into the proxy client -> verify active rules and live exit IP).
+Two core workflows: **Leak Audit** (DNS + WebRTC/STUN + IPv6 + split routing) and **Static ISP Auto-Setup** (probe protocol -> generate hardened script/module with unified DNS & STUN port guards -> auto-load into the proxy client -> verify active rules, DNS policy binding, and live exit IP).
 
 **Security guardrail:** Pass proxy credentials via CLI flags only. Persist credentials solely inside the user's local proxy client config/script when installing—never store personal IPs, usernames, or passwords inside skill files or shared docs.
 
@@ -24,10 +24,9 @@ Run when the user asks to check DNS leaks, WebRTC leaks, STUN leaks, or proxy eg
 python3 scripts/leak_audit.py
 ```
 
-- Automatically detects active macOS proxy client (`FlClash`, `Clash Verge Rev`, `Mihomo Party`), system proxy, TUN/Fake-IP routing, overseas vs CN exit IPs, IPv6 status, `dig` + `bash.ws` DNS egress, native UDP STUN mapping, and root-cause misconfigurations in the active config.
+- Automatically detects active macOS proxy client (`FlClash`, `Clash Verge Rev`, `Mihomo Party`), system proxy, TUN/Fake-IP routing, overseas vs CN exit IPs, IPv6 status, `dig` + `bash.ws` DNS egress, native UDP STUN mapping, and root-cause misconfigurations in the active merged config (including GUI DNS override conflicts, unguarded `GEOIP,CN,DIRECT`, `stun.*` in `fake-ip-filter`, and non-empty `fallback`).
 - **Done when:** Every section outputs `PASS` / `LEAK` / `WARN` with concrete root causes.
-- **If DNS leaks mainland China resolvers:** Load [references/clients-and-ios-guide.md](references/clients-and-ios-guide.md#dns-override) for exact UI/config fixes, then re-run `scripts/leak_audit.py` until zero mainland China DNS servers appear (overseas Google/Cloudflare DNS in JP/US is normal, not a leak).
-- **If WebRTC/STUN leaks:** Add STUN/UDP blocking via Workflow B (or client rules) and recommend browser WebRTC protection from the reference guide.
+- **If DNS leaks or GUI DNS override shadows script DNS:** When using Workflow B's script-managed DNS, have the user **turn OFF FlClash GUI「覆写 DNS」** so `config.dns` from the script takes effect (single source of truth). For non-script manual UI fixes, load [references/clients-and-ios-guide.md](references/clients-and-ios-guide.md#dns-override). Re-run `scripts/leak_audit.py` until zero mainland China DNS servers appear.
 
 ---
 
@@ -58,7 +57,7 @@ python3 scripts/probe_static_proxy.py \
 Run `setup_static_proxy.py` with the verified protocol/port and target client:
 
 ```bash
-# 1) Preview & validate syntax first (or proceed directly to --install if user asked to auto-load)
+# 1) Preview & validate syntax first
 python3 scripts/setup_static_proxy.py \
   --client flclash \
   --type socks5 --server HOST --port PORT --user USER --password PASS \
@@ -73,23 +72,25 @@ python3 scripts/setup_static_proxy.py \
 
 Supported `--client` targets:
 - `auto`: Auto-detect installed/running macOS client (`flclash`, `clash-verge`, `mihomo-party`, `surge`).
-- `flclash`: Writes validated JS to `~/Library/Application Support/com.follow.clash/scripts/<id>.js`, registers/binds it in `database.sqlite` (backing up DB first, quitting FlClash before DB write if `--reload` is set), and restarts FlClash.
-- `clash-verge`: Backs up and writes validated JS to Clash Verge Rev's global `profiles/Script.js` (and `--reload` restarts Clash Verge).
-- `mihomo-party`: Writes validated JS to `~/Library/Application Support/mihomo-party/override/static-isp.js` and prints activation note.
-- `surge`: Writes a Surge `.sgmodule` (using `underlying-proxy`) to Surge's profile directory or `--output`.
-- `stash`: Writes a Stash `.stoverride` YAML file (`dialer-proxy`) to `--output` or current directory.
-- `shadowrocket`: Prints ready-to-paste `[Rule]` lines and step-by-step iOS `Proxy Chain` setup (consult [references/clients-and-ios-guide.md](references/clients-and-ios-guide.md#ios-shadowrocket) for IAP/subscription tips).
+- `flclash`: Writes validated JS to `~/Library/Application Support/com.follow.clash/scripts/<id>.js`, registers/binds it in `database.sqlite` (backing up DB + previous script first), and restarts FlClash when `--reload` is passed. **Remind the user to turn OFF FlClash GUI「工具/设置 → DNS → 覆写 DNS」** so the script's unified `config.dns` is not overwritten.
+- `clash-verge`: Backs up and writes validated JS to Clash Verge Rev's global `profiles/Script.js` (`--reload` restarts Clash Verge).
+- `mihomo-party`: Writes validated JS to `~/Library/Application Support/mihomo-party/override/static-isp-*.js`.
+- `surge`: Writes a Surge `.sgmodule` (`underlying-proxy` + full STUN port guards) to Surge's profile directory or `--output`.
+- `stash`: Writes a Stash `.stoverride` YAML file (`dialer-proxy` + unified DNS & STUN port guards).
+- `shadowrocket`: Prints ready-to-paste `[Rule]` lines (with STUN port guards) and iOS `Proxy Chain` setup; load [references/clients-and-ios-guide.md](references/clients-and-ios-guide.md#ios-shadowrocket) for IAP/subscription tips.
 
-Built-in invariants (preserve when customizing):
-- **Small `select` front list (3–4 groups/nodes), never 50+ concurrent `url-test` chains:** Prevents static residential IP concurrency rate limits and `SSL_ERROR_SYSCALL` drops.
-- **Fail-closed static group:** Contains only chained static nodes—never `DIRECT` or plain airport nodes.
-- **UDP & STUN sealed:** Prepends `DOMAIN-KEYWORD,stun,REJECT`, `UDP/3478` reject, and UDP reject for all target domains and macOS desktop app processes (`Claude`, `Claude Helper*`, etc.).
+Hardening invariants encoded in the generator (preserve when customizing):
+- **Unified script-managed DNS (`config.dns`) & `config.ipv6 = false`:** Single source of truth for `fake-ip`, `respect-rules: true`, trimmed `fake-ip-filter` (LAN/localhost only, no `stun.*` bypass), overseas default DoH (`dns.google` / `cloudflare-dns.com`), CN bootstrap DoH (`doh.pub` / `dns.alidns.com`), `geosite:cn` CN DoH, and **empty `fallback: []` + `direct-nameserver: []`**.
+- **Per-domain DoH pinned to static group (`#<staticGroup>`):** Every target domain and exact host in `nameserver-policy` uses `https://1.1.1.1/dns-query#<staticGroup>` and `https://8.8.8.8/dns-query#<staticGroup>` so target DNS egress matches HTTPS egress 100%, while normal overseas traffic stays fast on the default airport node.
+- **Full STUN/STUNS port blocking (TCP + UDP):** Prepends `DOMAIN-KEYWORD,stun,REJECT`, `DST-PORT,3478,REJECT`, `DST-PORT,5349,REJECT`, `DST-PORT,19302-19309,REJECT` (blocking IP-direct STUN probes too), plus UDP reject for all target domains and desktop app processes.
+- **Auto-rewrite `GEOIP,CN,DIRECT` -> `GEOIP,CN,DIRECT,no-resolve`:** Prevents trailing subscription `GEOIP` rules from forcing local DNS lookups on unknown domains.
+- **Small `select` front list (3–4 groups/nodes), fail-closed:** Prevents static IP concurrency rate limits (`SSL_ERROR_SYSCALL`) and never falls back to `DIRECT` or plain airport nodes.
 
-- **Done when:** Backup created, generated script/module validated (`node -c` for JS clients), installed into the client's active path, and client reloaded (for desktop apps) or pasted instructions delivered (for iOS).
+- **Done when:** Backup created, generated script/module validated (`node -c` for JS clients), installed into the client's active path, FlClash GUI「覆写 DNS」is OFF, and client reloaded.
 
-### Step 4: Verify Active Rules & Live Exit
+### Step 4: Verify Active Rules, DNS Binding & Live Exit
 
-After reload (and after ensuring a green front link is selected in the static group), run end-to-end verification:
+After reload (and ensuring a green front link is selected in the static group), run end-to-end verification:
 
 ```bash
 python3 scripts/verify_rules.py --client auto --preset claude --expected-ip HOST_IP
@@ -97,5 +98,6 @@ python3 scripts/verify_rules.py --client auto --preset claude --expected-ip HOST
 
 - **Done when:**
   1. 100% of target domains match the static group as their **first** TCP rule in the client's active merged config;
-  2. STUN and target UDP block rules exist and live STUN probe is `BLOCKED`;
-  3. Live `https://ip.net.coffee/cdn-cgi/trace` returns `ip=<HOST_IP>` (if `SSL_ERROR_SYSCALL`, ask the user to latency-test inside the static group and pick a green front node, then re-verify).
+  2. All 4 STUN rules (`stun`, `3478`, `5349`, `19302-19309`) + target process UDP reject exist, and zero bare `GEOIP,CN,DIRECT` rules remain;
+  3. Active `config.yaml` confirms `ipv6: false`, `respect-rules: true`, empty `fallback`, and every target domain pinned to `#<staticGroup>` in `dns.nameserver-policy` (catching forgotten GUI「覆写 DNS」disable);
+  4. Live `https://ip.net.coffee/cdn-cgi/trace` returns `ip=<HOST_IP>` and live STUN probe is `BLOCKED`.
