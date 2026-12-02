@@ -32,6 +32,7 @@ PRESETS = {
             "claude.ai",
             "claude.com",
             "claude.dev",
+            "claude.app",
             "clau.de",
             "anthropic.com",
             "claudeusercontent.com",
@@ -39,6 +40,7 @@ PRESETS = {
             "claudemcpcontent.com",
             "sentry.io",
             "statsigapi.net",
+            "siftscience.com",
             "net.coffee",
         ],
         "exact": [
@@ -47,6 +49,14 @@ PRESETS = {
             "anthropic.auth0.com",
             "anthropic-com.ghost.io",
             "anthropic.com.cdn.cloudflare.net",
+            "api-iam.intercom.io",
+            "nexus-websocket-a.intercom.io",
+            "us5.datadoghq.com",
+            "r.stripe.com",
+            "fcmtoken.googleapis.com",
+        ],
+        "cidrs": [
+            "34.8.0.0/16",
         ],
         "processes": [
             "Claude",
@@ -54,6 +64,7 @@ PRESETS = {
             "Claude Helper (Renderer)",
             "Claude Helper (GPU)",
             "Claude Helper (Plugin)",
+            "com.anthropic.claude",
         ],
     },
     "openai": {
@@ -69,6 +80,7 @@ PRESETS = {
             "net.coffee",
         ],
         "exact": ["challenges.cloudflare.com"],
+        "cidrs": [],
         "processes": ["ChatGPT", "ChatGPT Helper"],
     },
     "custom": {
@@ -76,6 +88,7 @@ PRESETS = {
         "node_remark": "StaticISP",
         "domains": ["net.coffee"],
         "exact": ["challenges.cloudflare.com"],
+        "cidrs": [],
         "processes": [],
     },
 }
@@ -123,7 +136,7 @@ def validate_js_syntax(js_code):
             raise RuntimeError(f"node syntax check failed:\n{res.stderr}")
 
 
-def render_mihomo_js(proxy_type, server, port, user, password, group_name, fronts, domains, exact, processes):
+def render_mihomo_js(proxy_type, server, port, user, password, group_name, fronts, domains, exact, processes, cidrs):
     proxy_obj = {"type": proxy_type, "server": server, "port": port}
     if user:
         proxy_obj["username"] = user
@@ -138,6 +151,8 @@ const chainPrefix = "🔗 静态链路 · ";
 const targetDomains = {json.dumps(domains, ensure_ascii=False, indent=2)};
 
 const targetExact = {json.dumps(exact, ensure_ascii=False, indent=2)};
+
+const targetCidrs = {json.dumps(cidrs, ensure_ascii=False, indent=2)};
 
 const targetProcesses = {json.dumps(processes, ensure_ascii=False, indent=2)};
 
@@ -190,10 +205,12 @@ function main(config) {{
   ]
     .concat(targetDomains.map((d) => rejectUdp("DOMAIN-SUFFIX", d)))
     .concat(targetExact.map((d) => rejectUdp("DOMAIN", d)))
+    .concat(targetCidrs.map((c) => "AND,((NETWORK,UDP),(IP-CIDR," + c + ",no-resolve)),REJECT"))
     .concat(targetProcesses.map((p) => rejectUdp("PROCESS-NAME", p)))
     .concat(targetProcesses.map((p) => "PROCESS-NAME," + p + "," + staticGroup))
     .concat(targetDomains.map((d) => "DOMAIN-SUFFIX," + d + "," + staticGroup))
-    .concat(targetExact.map((d) => "DOMAIN," + d + "," + staticGroup));
+    .concat(targetExact.map((d) => "DOMAIN," + d + "," + staticGroup))
+    .concat(targetCidrs.map((c) => "IP-CIDR," + c + "," + staticGroup + ",no-resolve"));
 
   const originalRules = list(config.rules)
     .filter((r) => typeof r === "string")
@@ -249,7 +266,7 @@ function main(config) {{
 """
 
 
-def render_surge_module(proxy_type, server, port, user, password, node_remark, front, domains, exact, processes):
+def render_surge_module(proxy_type, server, port, user, password, node_remark, front, domains, exact, processes, cidrs):
     surge_type = "socks5" if proxy_type == "socks5" else "http"
     creds = f", {user}, {password}" if (user or password) else ""
     lines = [
@@ -274,10 +291,13 @@ def render_surge_module(proxy_type, server, port, user, password, node_remark, f
     for d in exact:
         lines.append(f"AND,((PROTOCOL,UDP),(DOMAIN,{d})),REJECT")
         lines.append(f"DOMAIN,{d},{node_remark}")
+    for c in cidrs:
+        lines.append(f"AND,((PROTOCOL,UDP),(IP-CIDR,{c},no-resolve)),REJECT")
+        lines.append(f"IP-CIDR,{c},{node_remark},no-resolve")
     return "\n".join(lines) + "\n"
 
 
-def render_stash_override(proxy_type, server, port, user, password, group_name, fronts, domains, exact):
+def render_stash_override(proxy_type, server, port, user, password, group_name, fronts, domains, exact, cidrs):
     lines = [
         f"name: {group_name}",
         "desc: Hardened chained static residential ISP override",
@@ -344,10 +364,13 @@ def render_stash_override(proxy_type, server, port, user, password, group_name, 
     for d in exact:
         lines.append(f"  - AND,((NETWORK,UDP),(DOMAIN,{d})),REJECT")
         lines.append(f"  - DOMAIN,{d},{group_name}")
+    for c in cidrs:
+        lines.append(f"  - AND,((NETWORK,UDP),(IP-CIDR,{c},no-resolve)),REJECT")
+        lines.append(f"  - IP-CIDR,{c},{group_name},no-resolve")
     return "\n".join(lines) + "\n"
 
 
-def render_shadowrocket_guide(proxy_type, server, port, user, password, node_remark, domains, exact):
+def render_shadowrocket_guide(proxy_type, server, port, user, password, node_remark, domains, exact, cidrs):
     sr_type = "Socks5" if proxy_type == "socks5" else "HTTP"
     lines = [
         "=== Shadowrocket (iOS) Node Configuration ===",
@@ -369,6 +392,8 @@ def render_shadowrocket_guide(proxy_type, server, port, user, password, node_rem
         lines.append(f"DOMAIN-SUFFIX,{d},{node_remark}")
     for d in exact:
         lines.append(f"DOMAIN,{d},{node_remark}")
+    for c in cidrs:
+        lines.append(f"IP-CIDR,{c},{node_remark},no-resolve")
     return "\n".join(lines) + "\n"
 
 
@@ -491,7 +516,8 @@ def main():
     parser.add_argument("--group", help="Override static group name")
     parser.add_argument("--fronts", default="US,Proxies,JP", help="Comma-separated front proxy groups/nodes in priority order")
     parser.add_argument("--extra-domains", default="", help="Comma-separated extra DOMAIN-SUFFIX entries")
-    parser.add_argument("--extra-processes", default="", help="Comma-separated extra macOS process names")
+    parser.add_argument("--extra-cidrs", default="", help="Comma-separated extra IP-CIDR entries (added with no-resolve)")
+    parser.add_argument("--extra-processes", default="", help="Comma-separated extra process/package names")
     parser.add_argument("--output", type=pathlib.Path, help="Write generated artifact to explicit path")
     parser.add_argument("--install", action="store_true", help="Auto-install into the detected/selected proxy client")
     parser.add_argument("--reload", action="store_true", help="Gracefully restart desktop client after --install")
@@ -513,6 +539,10 @@ def main():
         if d not in domains:
             domains.append(d)
     exact = list(preset["exact"])
+    cidrs = list(preset.get("cidrs", []))
+    for c in (x.strip() for x in args.extra_cidrs.split(",") if x.strip()):
+        if c not in cidrs:
+            cidrs.append(c)
     processes = list(preset["processes"])
     for p in (x.strip() for x in args.extra_processes.split(",") if x.strip()):
         if p not in processes:
@@ -521,26 +551,26 @@ def main():
     if client in ("flclash", "clash-verge", "mihomo-party"):
         content = render_mihomo_js(
             args.type, args.server, args.port, args.user, args.password,
-            group_name, fronts, domains, exact, processes,
+            group_name, fronts, domains, exact, processes, cidrs,
         )
         validate_js_syntax(content)
         syntax_note = f"[client={client} | JS syntax verified with node -c]"
     elif client == "surge":
         content = render_surge_module(
             args.type, args.server, args.port, args.user, args.password,
-            node_remark, fronts[0] if fronts else "PROXY", domains, exact, processes,
+            node_remark, fronts[0] if fronts else "PROXY", domains, exact, processes, cidrs,
         )
         syntax_note = f"[client={client} | Surge .sgmodule generated]"
     elif client == "stash":
         content = render_stash_override(
             args.type, args.server, args.port, args.user, args.password,
-            group_name, fronts, domains, exact,
+            group_name, fronts, domains, exact, cidrs,
         )
         syntax_note = f"[client={client} | Stash .stoverride generated]"
     else:
         content = render_shadowrocket_guide(
             args.type, args.server, args.port, args.user, args.password,
-            node_remark, domains, exact,
+            node_remark, domains, exact, cidrs,
         )
         syntax_note = "[client=shadowrocket | iOS guide generated]"
 

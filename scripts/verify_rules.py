@@ -28,12 +28,15 @@ PRESET_VERIFY = {
             "claude.ai",
             "claude.com",
             "claude.dev",
+            "claude.app",
             "claudemcpclient.com",
             "claudemcpcontent.com",
             "claudeusercontent.com",
             "servd-anthropic-website.b-cdn.net",
             "sentry.io",
+            "us.sentry.io",
             "statsigapi.net",
+            "siftscience.com",
             "net.coffee",
             "challenges.cloudflare.com",
             "cdn.anthropic.com",
@@ -43,11 +46,20 @@ PRESET_VERIFY = {
             "anthropic.auth0.com",
             "anthropic-com.ghost.io",
             "anthropic.com.cdn.cloudflare.net",
+            "api-iam.intercom.io",
+            "nexus-websocket-a.intercom.io",
+            "us5.datadoghq.com",
+            "r.stripe.com",
+            "fcmtoken.googleapis.com",
+        ],
+        "cidrs": [
+            "34.8.0.0/16",
         ],
         "dns_policy_keys": [
             "+.claude.ai",
             "+.claude.com",
             "+.claude.dev",
+            "+.claude.app",
             "+.clau.de",
             "+.anthropic.com",
             "+.claudeusercontent.com",
@@ -55,12 +67,18 @@ PRESET_VERIFY = {
             "+.claudemcpcontent.com",
             "+.sentry.io",
             "+.statsigapi.net",
+            "+.siftscience.com",
             "+.net.coffee",
             "challenges.cloudflare.com",
             "servd-anthropic-website.b-cdn.net",
             "anthropic.auth0.com",
             "anthropic-com.ghost.io",
             "anthropic.com.cdn.cloudflare.net",
+            "api-iam.intercom.io",
+            "nexus-websocket-a.intercom.io",
+            "us5.datadoghq.com",
+            "r.stripe.com",
+            "fcmtoken.googleapis.com",
         ],
         "guard_rules": [
             "DOMAIN-KEYWORD,stun,REJECT",
@@ -73,6 +91,7 @@ PRESET_VERIFY = {
     "openai": {
         "group": "🔒 OpenAI 静态出口",
         "domains": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"],
+        "cidrs": [],
         "dns_policy_keys": ["+.openai.com", "+.chatgpt.com", "+.oaistatic.com", "+.oaiusercontent.com"],
         "guard_rules": [
             "DOMAIN-KEYWORD,stun,REJECT",
@@ -206,7 +225,11 @@ def main():
         print(f"  [{'OK' if ok else 'FAIL'}] {d:35s} -> #{idx or '-'} {rule or 'NO_MATCH'}")
 
     print("\n=== 2. STUN / UDP / NO-RESOLVE GUARDS ===")
-    for gr in spec["guard_rules"]:
+    guard_rules = list(spec["guard_rules"])
+    for c in spec.get("cidrs", []):
+        guard_rules.append(f"AND,((NETWORK,UDP),(IP-CIDR,{c},no-resolve)),REJECT")
+        guard_rules.append(f"IP-CIDR,{c},{group},no-resolve")
+    for gr in guard_rules:
         present = gr in rules
         if not present:
             failed = True
