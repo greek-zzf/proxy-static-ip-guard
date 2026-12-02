@@ -5,6 +5,10 @@
 1. **DNS & WebRTC (UDP STUN) 泄漏体检**：一键检测 macOS 系统代理/TUN 状态、海外与国内分流出口 IP、IPv6、`dig` + `bash.ws` DNS 出口、原生 UDP STUN 映射，并自动扫描代理配置定位泄漏根因（含 GUI 覆写冲突、未加 `no-resolve` 的 `GEOIP`、`fallback` 泄漏等）。
 2. **静态住宅 ISP 链式代理一键配置与自动加载**：只需提供静态 ISP 信息与代理软件名称，即可自动探测最优协议（验证 `HTTP CONNECT` 与 `SOCKS5`，自动探测 `port+1`）、生成**单一配置源防泄漏加固脚本**（脚本托管 `config.dns` + `ipv6: false`、目标域名专属 `#静态出口` DoH 同源解析、STUN 全端口 `3478/5349/19302-19309` TCP+UDP 封堵、`GEOIP,CN,DIRECT` 自动补 `no-resolve`、防并发限流精简前置）、自动备份并写入/加载到代理软件，并校验实际生效的规则优先级、DNS 策略绑定与最终出口 IP。
 
+## 流量与 DNS 分流线路
+
+![proxy-static-ip-guard 流量与 DNS 分流线路图](./assets/routing-architecture.jpg)
+
 ## 支持的代理客户端
 
 | 客户端 | 平台 | 自动化能力 |
